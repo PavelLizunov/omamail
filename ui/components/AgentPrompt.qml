@@ -5,6 +5,7 @@ import qs.Ui
 import "../agent/Agent.js" as Agent
 import "../agent" as AI
 import "../agent/ChatText.js" as ChatText
+import "../agent" as AgentComponents
 
 // A contextual conversation. The system AI streams public output in the
 // background; applying a suggestion remains an explicit owner action.
@@ -32,7 +33,20 @@ FocusScope {
   onProposalsChanged: syncConversation()
   function proposalFor(id) {
     for (var i = 0; i < proposals.length; i++) if (String(proposals[i].id) === id) return proposals[i]
-    return ({subject:"",body:"",applicable:false})
+    return ({subject:"",body:"",applicable:false,tool:"propose_draft"})
+  }
+  property var trashedProposals: ({})
+  readonly property string trashRefusedText: "This list is empty, already moved, or belongs to a mailbox that is no longer signed in."
+  function trashProposal(proposal) {
+    if (!proposal || Agent.proposalTool(proposal) !== "propose_trash" || !proposal.applicable) return false
+    if (trashedProposals[proposal.id]) return false
+    var accepted = service && service.backendCanAgentTrash === true
+      && typeof service.trashAgentProposal === "function"
+      && service.trashAgentProposal(proposal.id, proposal.accountId, proposal.ids)
+    if (!accepted) { localError = trashRefusedText; return false }
+    var moved = Object.assign({}, trashedProposals); moved[proposal.id] = true
+    trashedProposals = moved
+    return true
   }
   signal applyProposalRequested(var envelope, string parentId)
   readonly property string routingChangedText: "Recipients or sender changed. Use this version, then send from the composer."
@@ -481,6 +495,7 @@ FocusScope {
           Repeater {
             model: chatModel
             Item {
+              id: item
               required property string entryRole
               required property string entryText
               required property int index
@@ -492,7 +507,8 @@ FocusScope {
                 width: parent.width
                 active: entryRole === "proposal"
                 property var proposal: root.proposalFor(entryText)
-                sourceComponent: proposalTemplate
+                sourceComponent: Agent.proposalTool(proposal) === "propose_trash"
+                  ? trashProposalTemplate : proposalTemplate
               }
               Rectangle {
                 anchors.fill: parent
@@ -533,6 +549,20 @@ FocusScope {
                 wrapMode: TextEdit.Wrap
                 Accessible.name: entryRole === "assistant" ? "AI reply" : entryRole
               }
+            }
+          }
+          Component {
+            id: trashProposalTemplate
+            AgentComponents.TrashProposal {
+              property var item: parent
+              proposal: parent && parent.proposal ? parent.proposal : ({})
+              done: !!root.trashedProposals[String((proposal || {}).id || "")]
+              textColor: root.textColor
+              accentColor: root.accentColor
+              dimColor: root.dimColor
+              popupBorderColor: root.popupBorderColor
+              panelFontFamily: root.panelFontFamily
+              onTrashRequested: function(proposal) { root.trashProposal(proposal) }
             }
           }
           Component {

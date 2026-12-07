@@ -6,6 +6,7 @@ pub mod context;
 mod control;
 pub mod events;
 mod history;
+mod mail_search;
 pub mod jobs;
 pub mod mcp;
 pub mod opencode;

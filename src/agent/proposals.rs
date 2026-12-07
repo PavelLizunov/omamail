@@ -94,7 +94,18 @@ fn collect(store: &super::storage::Store, id: &str, history: bool) -> Result<Val
         // Traverse newest turns first, but reverse proposals within each turn
         // too: the final reversal must preserve tool invocation order.
         for (index, proposal) in list.iter().enumerate().rev() {
-            validate(&json!({"subject":proposal["subject"],"body":proposal["body"]}))?;
+            match proposal["tool"].as_str().unwrap_or("propose_draft") {
+                "propose_trash" => {
+                    validate_trash(&json!({"ids":proposal["ids"]}))?;
+                    validate_trash_rows(
+                        &proposal["rows"],
+                        &proposal["ids"].as_array().cloned().unwrap_or_default(),
+                    )?;
+                }
+                _ => {
+                    validate(&json!({"subject":proposal["subject"],"body":proposal["body"]}))?;
+                }
+            }
             if proposal["id"] != format!("{current}-{index}")
                 || proposal["jobId"] != current
                 || proposal["accountId"] != job["accountId"]
@@ -105,6 +116,9 @@ fn collect(store: &super::storage::Store, id: &str, history: bool) -> Result<Val
             }
             let mut item = proposal.clone();
             item["applicable"] = json!(job["resultReady"] == true);
+            if item["tool"] != "propose_trash" {
+                item["tool"] = json!("propose_draft");
+            }
             if let Some(saved) = context.get("envelope") {
                 envelope(saved, &job["accountId"], &context["draftKey"])?;
                 item["envelope"] = saved.clone();
@@ -135,6 +149,68 @@ pub fn tool() -> Value {
             "body":{"type":"string","maxLength":65536}},
             "required":["subject","body"], "additionalProperties":false},
         "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}})
+}
+
+pub const TRASH_LIMIT: usize = 200;
+
+/// The rows a trash proposal may quote are the ones a search returned for this
+/// turn: opaque ID, sender, subject and date only.
+fn validate_trash_rows(rows: &Value, ids: &[Value]) -> Result<(), &'static str> {
+    let rows = rows
+        .as_array()
+        .filter(|rows| rows.len() == ids.len())
+        .ok_or("agent_proposal_unseen")?;
+    for (row, id) in rows.iter().zip(ids) {
+        if row.as_object().map(|row| row.len()).unwrap_or(0) != 4
+            || row["id"] != *id
+            || ["subject", "from", "date"]
+                .iter()
+                .any(|key| super::jobs::text(&row[*key]).is_err())
+        {
+            return Err("agent_invalid_proposal");
+        }
+        if row["subject"].as_str().unwrap_or("").chars().count() > 200
+            || row["from"].as_str().unwrap_or("").chars().count() > 200
+            || row["date"].as_str().unwrap_or("").chars().count() > 64
+        {
+            return Err("agent_invalid_proposal");
+        }
+    }
+    Ok(())
+}
+
+/// Moving mail to the trash is reversible and stays a human decision: the tool
+/// only records the exact IDs the search returned.
+pub fn trash_tool() -> Value {
+    json!({"name":"propose_trash","description":"Propose moving specific messages to the trash for the owner to review. Use it only after searching with search_mail and seeing the exact messages. This records a preview; nothing is moved until the owner presses the button. Never propose a whole folder or an empty list. Only the trash is available: no permanent deletion, no emptying the trash, no sending.",
+        "inputSchema":{"type":"object","properties":{
+            "ids":{"type":"array","minItems":1,"maxItems":TRASH_LIMIT,
+                "items":{"type":"string","minLength":1,"maxLength":256}}},
+            "required":["ids"],"additionalProperties":false},
+        "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}})
+}
+
+pub fn validate_trash(arguments: &Value) -> Result<Value, &'static str> {
+    let object = arguments.as_object().ok_or("agent_invalid_proposal")?;
+    let ids = arguments["ids"]
+        .as_array()
+        .filter(|ids| (1..=TRASH_LIMIT).contains(&ids.len()) && object.len() == 1)
+        .ok_or("agent_invalid_proposal")?;
+    let mut unique = Vec::with_capacity(ids.len());
+    for id in ids {
+        let id = super::jobs::text(id)?;
+        if id.is_empty()
+            || id.len() > 256
+            || id.chars().any(|c| c.is_whitespace())
+            || !unique.iter().any(|known| known == id)
+        {
+            if id.is_empty() || id.len() > 256 || id.chars().any(|c| c.is_whitespace()) {
+                return Err("agent_invalid_proposal");
+            }
+            unique.push(id.to_owned());
+        }
+    }
+    Ok(json!({"operation":"trash","ids":unique}))
 }
 
 pub fn validate(arguments: &Value) -> Result<Value, &'static str> {

@@ -81,7 +81,7 @@ pub async fn run(id: &str) -> Result<(), &'static str> {
                 text
             } else {
                 format!(
-                    "{MAIL_ROLE}\n\n{INSTRUCTIONS}When the owner asks to create or revise an email draft, call the available propose_draft tool with the complete subject and body. The tool records a proposal for human review; it does not edit or send mail. Do not substitute a plain-text draft for the tool call. For other questions, answer normally.\n\n{text}"
+                    "{MAIL_ROLE}\n\n{INSTRUCTIONS}When the owner asks to create or revise an email draft, call propose_draft with the complete subject and body. To find messages the owner describes, call search_mail; it is read-only. When they ask to delete mail, or to clean up a sender, search first and then call propose_trash with exactly the returned IDs. Both tools only record a proposal the owner must confirm; nothing is moved, sent or permanently deleted, and you never claim an action happened. Do not substitute a plain-text draft for propose_draft. For other questions, answer normally.\n\n{text}"
                 )
             }
         };

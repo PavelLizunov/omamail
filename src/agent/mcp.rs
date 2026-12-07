@@ -1,5 +1,5 @@
 //! Bounded stdio MCP transport. The launch binds ownership, not tool arguments.
-use super::{jobs, proposals, storage::Store};
+use super::{jobs, mail_search, proposals, storage::Store};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
@@ -20,11 +20,20 @@ pub fn run(id: &str) -> Result<(), &'static str> {
         return run(job);
     }
     super::storage::check_id(id)?;
+    // Search rows seen by this turn let a trash proposal show what the owner is
+    // reviewing, from provider data, without trusting model-supplied text.
+    let mut seen: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
     serve(
         std::io::stdin().lock(),
         std::io::stdout().lock(),
-        |arguments, _meta| {
-            let content = proposals::validate(arguments)?;
+        &mut seen,
+        |_arguments, content, meta| {
+            let tool = if content["ids"].is_array() { "propose_trash" } else { "propose_draft" };
+            if tool == "propose_trash"
+                && !meta["rows"].as_array().is_some_and(|rows| rows.len() == content["ids"].as_array().map_or(0, Vec::len))
+            {
+                return Err("agent_proposal_unseen");
+            }
             let store = Store::open()?;
             let job = jobs::refresh(&store, id)?;
             if job["state"] != "running"
@@ -43,12 +52,18 @@ pub fn run(id: &str) -> Result<(), &'static str> {
             let proposal_id = format!("{id}-{}", list.len());
             let display = jobs::saved_display(&store, id)?;
             let after_turn = display["transcript"].as_array().map_or(0, Vec::len);
-            list.push(
-                json!({"id":proposal_id,"jobId":id,"accountId":job["accountId"],
-            "afterTurn":after_turn,
-            "draftKey":job["draftKey"],"messageId":job["messageId"],
-            "subject":content["subject"],"body":content["body"]}),
-            );
+            let mut item = json!({"id":proposal_id,"jobId":id,"accountId":job["accountId"],
+                "afterTurn":after_turn,"tool":tool,
+                "draftKey":job["draftKey"],"messageId":job["messageId"]});
+            for key in ["subject", "body", "operation", "ids"] {
+                if content.get(key).is_some() {
+                    item[key] = content[key].clone();
+                }
+            }
+            if tool == "propose_trash" {
+                item["rows"] = meta["rows"].clone();
+            }
+            list.push(item);
             if serde_json::to_vec(&proposals)
                 .map_err(|_| "agent_invalid_proposal")?
                 .len()
@@ -62,10 +77,18 @@ pub fn run(id: &str) -> Result<(), &'static str> {
     )
 }
 
+fn search(request: &Value) -> Result<Value, &'static str> {
+    let runtime = crate::backend::runtime().map_err(|_| "agent_mail_search_failed")?;
+    let result = runtime.block_on(mail_search::run(request));
+    drop(runtime);
+    result
+}
+
 fn serve(
     mut input: impl BufRead,
     mut output: impl Write,
-    mut accept: impl FnMut(&Value, &Value) -> Result<String, &'static str>,
+    seen: &mut std::collections::HashMap<String, Value>,
+    mut accept: impl FnMut(&Value, &Value, &Value) -> Result<String, &'static str>,
 ) -> Result<(), &'static str> {
     let mut initialized = false;
     let mut processed = 0;
@@ -108,13 +131,54 @@ fn serve(
                     )
                 }
                 "ping" => Ok(json!({})),
-                "tools/list" if initialized => Ok(json!({"tools":[proposals::tool()]})),
+                "tools/list" if initialized => {
+                    Ok(json!({"tools":[proposals::tool(), mail_search::search_tool(),
+                        proposals::trash_tool()]}))
+                }
                 "resources/list" if initialized => Ok(json!({"resources":[]})),
                 "resources/templates/list" if initialized => Ok(json!({"resourceTemplates":[]})),
+                "tools/call" if initialized && request["params"]["name"] == "search_mail" => {
+                    match mail_search::validate_search(&request["params"]["arguments"]) {
+                        Ok(request) => {
+                            let result = search(&request);
+                            for row in mail_search::rows(&result) {
+                                if let Some(id) = row["id"].as_str() {
+                                    seen.insert(id.to_owned(), row);
+                                }
+                            }
+                            Ok(mail_search::search_result(&result))
+                        }
+                        Err(_) => Ok(json!({"isError":true,"content":[{"type":"text",
+                            "text":"Search refused (agent_invalid_query). Use a known folder, a short query and a limit of 1-100."}]})),
+                    }
+                }
+                "tools/call" if initialized && request["params"]["name"] == "propose_trash" => {
+                    let args = &request["params"]["arguments"];
+                    match proposals::validate_trash(args).and_then(|value| {
+                        // Only messages this turn actually saw may be proposed,
+                        // so a model cannot invent or retarget an ID.
+                        let rows: Vec<Value> = value["ids"]
+                            .as_array()
+                            .map(|ids| ids.iter().filter_map(|id| seen.get(id.as_str()?).cloned()).collect())
+                            .unwrap_or_default();
+                        if rows.len() != value["ids"].as_array().map_or(0, Vec::len) {
+                            return Err("agent_proposal_unseen");
+                        }
+                        accept(args, &value, &json!({"rows":rows}))
+                    })
+                    {
+                        Ok(proposal) => Ok(
+                            json!({"content":[{"type":"text","text":format!("Trash proposal {proposal} recorded for review. Nothing was moved.")}]}),
+                        ),
+                        Err(reason) => Ok(
+                            json!({"isError":true,"content":[{"type":"text","text":format!("Proposal refused ({reason}). Use search_mail first and pass only the IDs it returned.")}]}),
+                        ),
+                    }
+                }
                 "tools/call" if initialized && request["params"]["name"] == "propose_draft" => {
                     let args = &request["params"]["arguments"];
                     match proposals::validate(args)
-                        .and_then(|_| accept(args, &request["params"]["_meta"]))
+                        .and_then(|_| accept(args, &json!({}), &request["params"]["_meta"]))
                     {
                         Ok(proposal) => Ok(
                             json!({"content":[{"type":"text","text":format!("Proposal {proposal} recorded for review. No mail was edited or sent.")}]}),
@@ -166,7 +230,7 @@ mod tests {
             + &request(4, "tools/call", json!({"name":"send_email","arguments":{}}));
         let mut effects = 0;
         let mut output = Vec::new();
-        serve(wire.as_bytes(), &mut output, |_, _| {
+        serve(wire.as_bytes(), &mut output, &mut Default::default(), |_, _, _| {
             effects += 1;
             Ok("synthetic-1".into())
         })
@@ -183,6 +247,58 @@ mod tests {
     }
 
     #[test]
+    fn trash_proposals_need_ids_the_turn_actually_searched() {
+        let request = |id, method, params| {
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string() + "\n"
+        };
+        let propose = request(
+            2,
+            "tools/call",
+            json!({"name":"propose_trash","arguments":{"ids":["52:INBOX"]}}),
+        );
+        let mut output = Vec::new();
+        // Unseen IDs never reach the recorder, whatever the model wrote.
+        let mut effects = 0;
+        let mut seen = Default::default();
+        serve(
+            (request(1, "initialize", json!({})) + &propose).as_bytes(),
+            &mut output,
+            &mut seen,
+            |_, _, _| {
+                effects += 1;
+                Ok("synthetic-1".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(effects, 0);
+        let response: Value =
+            serde_json::from_slice(String::from_utf8(output).unwrap().lines().nth(1).unwrap().as_bytes())
+                .unwrap();
+        assert_eq!(response["result"]["isError"], true);
+
+        // A row a search returned is accepted, and only its four safe fields.
+        let mut output = Vec::new();
+        let mut effects = 0;
+        let mut seen = std::collections::HashMap::from([(
+            "52:INBOX".to_owned(),
+            json!({"id":"52:INBOX","subject":"S","from":"noreply@blizzard.com","date":"2026-11-27"}),
+        )]);
+        serve(
+            (request(1, "initialize", json!({})) + &propose).as_bytes(),
+            &mut output,
+            &mut seen,
+            |_, content, meta| {
+                effects += 1;
+                assert_eq!(content["ids"], json!(["52:INBOX"]));
+                assert_eq!(meta["rows"].as_array().unwrap().len(), 1);
+                Ok("synthetic-2".into())
+            },
+        )
+        .unwrap();
+        assert_eq!(effects, 1);
+    }
+
+    #[test]
     fn oversized_input_is_refused_before_any_effect() {
         let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize"}).to_string() + "\n";
         let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"propose_draft","arguments":{"subject":"Hello","body":"Text"}},"padding":""}).to_string();
@@ -193,7 +309,7 @@ mod tests {
             assert_eq!(frame.len(), size);
             let wire = initialize.clone() + &frame;
             let mut effects = 0;
-            let result = serve(wire.as_bytes(), Vec::new(), |_, _| {
+            let result = serve(wire.as_bytes(), Vec::new(), &mut Default::default(), |_, _, _| {
                 effects += 1;
                 Ok("synthetic-1".into())
             });

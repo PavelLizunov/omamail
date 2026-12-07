@@ -235,3 +235,18 @@ assert.equal(a.pendingLimit(['one'], 'two'),'')
   assert.strictEqual(late.description, "Bring wine\n\nThe message has it ending Sun 13 Sep, 00:00.")
   assert.strictEqual(a.eventPrefill({ title: "T", startMs: sep12, endMs: sep12 + 3600000 }).accountId, "")
 }
+
+// A trash proposal is reviewed as a deletion, never as a draft to reuse, and the
+// card speaks the exact count it was given.
+{
+  const ids = ["52:INBOX", "50:INBOX", "49:INBOX"]
+  const trash = {id: "a".repeat(32) + "-0", tool: "propose_trash", operation: "trash",
+    ids, rows: ids.map((id, n) => ({id, from: "noreply@blizzard.com", subject: "S" + n, date: "2026-11-27T10:00:00Z"}))}
+  assert.strictEqual(a.proposalTool(trash), "propose_trash")
+  assert.strictEqual(a.proposalTool({id: "x"}), "propose_draft", "older proposals stay drafts")
+  assert.strictEqual(a.trashSummary(trash), "Move 3 messages to Trash")
+  assert.strictEqual(a.trashSummary({ids: ["1"]}), "Move 1 message to Trash")
+  // The proposal keeps its own ordering and its own tool name in the chat.
+  const rows = a.conversationWithProposals([{role: "user", text: "q"}, {role: "assistant", text: "a"}], [trash])
+  assert.strictEqual(rows.map(r => r.role).join(","), "user,assistant,proposal")
+}

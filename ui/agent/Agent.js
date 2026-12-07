@@ -62,6 +62,16 @@ function canUseDraftChat(job, fields) {
         && String(job.messageId || "") === String(fields.replyMessageId)))
 }
 
+// A trash proposal is a review card, not a draft. It keeps its own tool name so
+// the conversation never offers "use this version" for a deletion request.
+function proposalTool(proposal) {
+  return String((proposal && proposal.tool) || "propose_draft")
+}
+function trashSummary(proposal) {
+  var count = (proposal && proposal.ids && proposal.ids.length) || 0
+  return "Move " + count + (count === 1 ? " message" : " messages") + " to Trash"
+}
+
 function conversationWithProposals(conversation, proposals) {
   var rows = []
   for (var i = 0; i <= conversation.length; i++) {

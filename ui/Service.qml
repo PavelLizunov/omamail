@@ -2281,6 +2281,19 @@ Item {
     var outgoing = Object.assign({}, fields, {exactBody: true})
     return host.send(outgoing, "agent-" + id, sendSequence)
   }
+  // A trash proposal names its own account, so a unified list cannot route it
+  // to whichever mailbox happens to be open.
+  // The agent's chat surface only offers actions this runtime can perform.
+  readonly property bool backendCanAgentTrash: backendCanAgentProposals
+  function trashAgentProposal(proposalId, accountId, ids) {
+    var id = String(proposalId || "")
+    if (!/^[a-f0-9]{32}-[0-9]+$/.test(id)) return false
+    var host = findAccount(String(accountId || ""))
+    var targets = Array.isArray(ids) ? ids.filter(function(value) { return String(value) !== "" }) : []
+    if (!host || targets.length === 0) return false
+    return host.actMany(targets, "trash", null)
+  }
+
   function agentProposalQueue(accountId) {
     var host = findAccount(String(accountId || ""))
     return host ? host.sendQueue : null
