@@ -36,7 +36,7 @@ Item {
       root.providerAvailable = !error && !!result && result.available === true
       root.availabilityError = root.providerAvailable ? "" : error
         ? "Could not check the selected AI agent."
-        : "Your system-default agent is not supported. Choose Claude, Codex or OpenCode in Settings → AI."
+        : "Your system-default agent is not supported. Choose Pi, Claude, Codex or OpenCode in Settings → AI."
     })
   }
   property int selectionRevision: 0

@@ -98,12 +98,89 @@ impl ProviderStream {
         self.display.finish();
         Ok(())
     }
+    /// Pi repeats a tool event for each announced and completed block, so only a
+    /// change of status becomes a transcript line.
+    fn status(&mut self, label: &'static str) -> Result<(), &'static str> {
+        let display = self.display.display();
+        let shown = display["transcript"]
+            .as_array()
+            .and_then(|items| items.last())
+            .is_some_and(|last| last["role"] == "status" && last["text"] == label);
+        if !shown {
+            self.display.status(label);
+        }
+        Ok(())
+    }
+    /// Pi streams deltas; the completed message replaces them, so a provider
+    /// that retracts or rewrites text never shows the wrong answer as final.
+    fn update(&mut self, value: &Value) -> Result<(), &'static str> {
+        let event = &value["assistantMessageEvent"];
+        match event["type"].as_str().unwrap_or("") {
+            "text_delta" => self
+                .display
+                .answer(event["delta"].as_str().ok_or(INVALID)?, false),
+            "toolcall_start" => {
+                let label = super::stream::label(&event["toolName"]);
+                self.status(label)?;
+                Ok(())
+            }
+            _ => Ok(()), // Thinking, starts and ends of other blocks carry no answer.
+        }
+    }
+    fn message(&mut self, message: &Value) -> Result<(), &'static str> {
+        match message["role"].as_str().unwrap_or("") {
+            "assistant" => {
+                match message["stopReason"].as_str().unwrap_or("") {
+                    "error" | "aborted" => return Err(FAILED),
+                    _ => (),
+                }
+                let blocks = message["content"].as_array().ok_or(INVALID)?;
+                let mut text = String::new();
+                for block in blocks {
+                    match block["type"].as_str().unwrap_or("") {
+                        "text" => {
+                            text.push_str(block["text"].as_str().ok_or(INVALID)?);
+                            if text.len() > super::stream::RESULT_LIMIT {
+                                return Err(
+                                    "The answer exceeded 64 KiB. Ask for a shorter answer.",
+                                );
+                            }
+                        }
+                        "toolCall" => {
+                            let label = super::stream::label(&block["name"]);
+                            self.status(label)?;
+                        }
+                        _ => (),
+                    }
+                }
+                if !text.is_empty() {
+                    self.display.answer(&text, true)?;
+                }
+                Ok(())
+            }
+            "toolResult" => {
+                self.status("Tool finished")?;
+                Ok(())
+            }
+            _ => Ok(()), // The system and user messages only echo the turn.
+        }
+    }
     fn event(&mut self, value: &Value) -> Result<(), &'static str> {
         let kind = value["type"].as_str().ok_or(INVALID)?;
         if kind == "error" || kind == "turn.failed" {
             return Err(FAILED);
         }
-        if self.provider == Provider::OpenCode {
+        if self.provider == Provider::Pi {
+            match kind {
+                "session" => self.session(&value["id"])?,
+                "turn_start" => self.display.begin(),
+                "message_update" => self.update(&value)?,
+                "message_end" => self.message(&value["message"])?,
+                "agent_settled" if value["aborted"] != true => self.finish()?,
+                "agent_settled" => return Err(FAILED),
+                _ => (), // Session header, agent lifecycle and reasoning carry no answer.
+            }
+        } else if self.provider == Provider::OpenCode {
             if value.get("sessionID").is_some() {
                 self.session(&value["sessionID"])?;
             }

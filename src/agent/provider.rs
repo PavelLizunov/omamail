@@ -7,6 +7,7 @@ pub enum Provider {
     Claude,
     OpenCode,
     Codex,
+    Pi,
 }
 
 impl Provider {
@@ -46,11 +47,12 @@ impl Provider {
         resume: &str,
         model: &str,
         id: &str,
+        conversation: &str,
         proposals: bool,
     ) -> Result<Command, &'static str> {
         super::storage::check_id(id)?;
         let exe = std::env::current_exe().map_err(|_| "agent_worker_unavailable")?;
-        let mut command = self.command(path, resume, model)?;
+        let mut command = self.command(path, resume, model, conversation)?;
         match self {
             Self::Claude => {
                 command.args(["--tools", "", "--strict-mcp-config"]);
@@ -102,6 +104,27 @@ impl Provider {
                 super::codex::Profile::create(id)?.configure(&mut command)?;
             }
             Self::OpenCode => {}
+            Self::Pi => {
+                // Mail turns carry one content-only tool and no shell, file,
+                // skill or project resources. `--tools` names the only server
+                // allowed, which also refuses MCP resource tools.
+                command.args([
+                    "--no-tools",
+                    "--tools",
+                    "mcp__omamail__*",
+                    "--no-skills",
+                    "--no-prompt-templates",
+                    "--no-context-files",
+                    "--no-approve",
+                    "--system-prompt",
+                    super::worker::MAIL_ROLE,
+                ]);
+                let owner = super::pi::owner_root()?;
+                let (work, agent) = super::pi::prepare(path, conversation, &owner)?;
+                super::pi::write_tools(&agent, &exe, id, proposals)?;
+                command.env("PI_CODING_AGENT_DIR", agent);
+                command.current_dir(work);
+            }
         }
         Ok(command)
     }
@@ -110,6 +133,7 @@ impl Provider {
             "claude" => Some(Self::Claude),
             "opencode" => Some(Self::OpenCode),
             "codex" => Some(Self::Codex),
+            "pi" => Some(Self::Pi),
             _ => None,
         }
     }
@@ -118,6 +142,7 @@ impl Provider {
             Self::Claude => "claude",
             Self::OpenCode => "opencode",
             Self::Codex => "codex",
+            Self::Pi => "pi",
         }
     }
     pub fn of_job(job: &Value) -> Result<Self, &'static str> {
@@ -138,7 +163,13 @@ impl Provider {
             super::jobs::session(id)
         }
     }
-    fn command(self, path: &Path, resume: &str, model: &str) -> Result<Command, &'static str> {
+    fn command(
+        self,
+        path: &Path,
+        resume: &str,
+        model: &str,
+        conversation: &str,
+    ) -> Result<Command, &'static str> {
         validate_model(model)?;
         if !resume.is_empty() && !self.session(resume) {
             return Err("agent_invalid_session");
@@ -162,6 +193,14 @@ impl Provider {
             }
             Self::OpenCode => {
                 return Err("agent_server_required");
+            }
+            Self::Pi => {
+                command.args(["--mode", "json"]);
+                if !resume.is_empty() {
+                    command.args(["--session", resume]);
+                }
+                command.arg("--session-dir");
+                command.arg(super::pi::paths(path, conversation)?.1);
             }
             Self::Codex => {
                 command.args([

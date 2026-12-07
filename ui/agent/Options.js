@@ -1,6 +1,6 @@
 .pragma library
 
-function agents() { return ["System default", "OpenCode", "Codex", "Claude"] }
+function agents() { return ["System default", "Pi", "OpenCode", "Codex", "Claude"] }
 function agent(value) {
   var text = String(value || "System default")
   return agents().indexOf(text) >= 0 ? text : "System default"

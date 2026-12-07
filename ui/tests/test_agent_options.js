@@ -4,7 +4,7 @@ const options = load('agent/Options.js')
 const copy = x => JSON.parse(JSON.stringify(x))
 const payload = {messageId:'synthetic',prompt:'Question'}
 assert.deepEqual(copy(options.startOptions(payload,'System default','',5)), {params:{payload}})
-for (const [label,provider] of [['OpenCode','opencode'],['Codex','codex'],['Claude','claude']]) {
+for (const [label,provider] of [['Pi','pi'],['OpenCode','opencode'],['Codex','codex'],['Claude','claude']]) {
   assert.deepEqual(copy(options.startOptions(payload,label,'test/model#variant',6)), {params:{payload,provider,model:'test/model#variant'}})
   assert(options.startOptions(payload,label,'',5).error)
 }

@@ -9,6 +9,7 @@ mod history;
 pub mod jobs;
 pub mod mcp;
 pub mod opencode;
+mod pi;
 mod prompt;
 mod proposals;
 mod provider;

@@ -38,7 +38,7 @@ pub async fn run(id: &str) -> Result<(), &'static str> {
         .map_err(|_| INVALID)?;
     let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
         .map_err(|_| INVALID)?;
-    let (mut job, mut parser, prompt, path) = {
+    let (mut job, mut parser, prompt, path, conversation) = {
         let store = Store::open()?;
         let mut job = super::jobs::read_job(&store, id)?;
         if job["state"] != "queued" {
@@ -93,7 +93,12 @@ pub async fn run(id: &str) -> Result<(), &'static str> {
         job["updated"] = now().into();
         job["progress"] = "Thinking...".into();
         store.write_json(id, "job.json", &job)?;
-        (job, parser, prompt, store.path().to_owned())
+        let conversation = job["conversationId"]
+            .as_str()
+            .unwrap_or(id)
+            .to_owned();
+        super::storage::check_id(&conversation)?;
+        (job, parser, prompt, store.path().to_owned(), conversation)
     };
     let provider = Provider::of_job(&job)?;
     let proposals = job["kind"] != "events";
@@ -135,7 +140,7 @@ pub async fn run(id: &str) -> Result<(), &'static str> {
     let command = if let Some(lease) = &lease {
         lease.command(&turn_path, &prepared_session, model, proposals)?
     } else {
-        provider.isolated_command(&path, resume, model, id, proposals)?
+        provider.isolated_command(&path, resume, model, id, &conversation, proposals)?
     };
     if !prepared_session.is_empty() {
         let store = Store::open()?;

@@ -35,7 +35,12 @@ fn durable_confirmation_never_accepts_a_different_stale_or_failed_session() {
 fn started(provider: Provider) -> ProviderStream {
     let mut stream =
         ProviderStream::new(provider, vec![json!({"role":"user","text":"Question"})]).unwrap();
-    if provider == Provider::OpenCode {
+    if provider == Provider::Pi {
+        stream
+            .accept(json!({"type":"session","id":"11111111-2222-3333-4444-555555555555"}))
+            .unwrap();
+        stream.accept(json!({"type":"turn_start"})).unwrap();
+    } else if provider == Provider::OpenCode {
         stream
             .accept(json!({"type":"step_start","sessionID":"ses_123Abc"}))
             .unwrap();
@@ -50,14 +55,19 @@ fn started(provider: Provider) -> ProviderStream {
     stream
 }
 fn text(provider: Provider, id: &str, value: &str) -> Value {
-    if provider == Provider::OpenCode {
+    if provider == Provider::Pi {
+        json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+            "content":[{"type":"text","text":value}]}})
+    } else if provider == Provider::OpenCode {
         json!({"type":"text","sessionID":"ses_123Abc","part":{"id":id,"type":"text","text":value}})
     } else {
         json!({"type":"item.completed","item":{"id":id,"type":"agent_message","text":value}})
     }
 }
 fn finish(provider: Provider) -> Value {
-    if provider == Provider::OpenCode {
+    if provider == Provider::Pi {
+        json!({"type":"agent_settled","aborted":false})
+    } else if provider == Provider::OpenCode {
         json!({"type":"step_finish","part":{"reason":"stop"}})
     } else {
         json!({"type":"turn.completed"})
@@ -150,4 +160,59 @@ fn completion_requires_identity_and_last_step_success() {
     );
     assert!(stream.accept(json!({"type":"text","sessionID":"ses_other","part":{"id":"b","type":"text","text":"Wrong session"}})).is_err());
     assert_eq!(stream.session_id(), "ses_123Abc");
+}
+
+#[test]
+fn pi_projects_deltas_but_persists_only_the_completed_message() {
+    let mut stream = started(Provider::Pi);
+    for delta in ["Hello ", "partial"] {
+        stream
+            .accept(json!({"type":"message_update","assistantMessageEvent":
+                {"type":"text_delta","contentIndex":0,"delta":delta}}))
+            .unwrap();
+    }
+    stream
+        .accept(json!({"type":"message_update","assistantMessageEvent":
+            {"type":"thinking_delta","contentIndex":1,"delta":"SECRET reasoning"}}))
+        .unwrap();
+    stream
+        .accept(json!({"type":"message_update","assistantMessageEvent":
+            {"type":"toolcall_start","contentIndex":2,"id":"call","toolName":"mcp__omamail__propose_draft"}}))
+        .unwrap();
+    assert_eq!(stream.progress(), "Creating draft");
+    // The completed message is authoritative and replaces the streamed deltas.
+    stream
+        .accept(text(Provider::Pi, "1", "Hello مرحبا"))
+        .unwrap();
+    assert_eq!(stream.display()["output"], "Hello مرحبا");
+    stream.accept(finish(Provider::Pi)).unwrap();
+    assert!(stream.final_seen());
+    assert_eq!(stream.session_id(), "11111111-2222-3333-4444-555555555555");
+    let display = stream.display().to_string();
+    assert!(!display.contains("SECRET"));
+    assert!(!display.contains("call"));
+}
+
+#[test]
+fn pi_errors_and_foreign_or_aborted_runs_cannot_succeed() {
+    let mut error = started(Provider::Pi);
+    error
+        .accept(json!({"type":"message_end","message":{"role":"assistant","stopReason":"error",
+            "content":[],"errorMessage":"SECRET provider detail"}}))
+        .unwrap_err();
+    let mut aborted = started(Provider::Pi);
+    aborted
+        .accept(text(Provider::Pi, "1", "Partial"))
+        .unwrap();
+    assert!(aborted
+        .accept(json!({"type":"agent_settled","aborted":true}))
+        .is_err());
+    assert!(!aborted.final_seen());
+    let mut foreign = started(Provider::Pi);
+    assert!(foreign
+        .accept(json!({"type":"session","id":"ses_somewhere_else"}))
+        .is_err());
+    assert!(started(Provider::Pi)
+        .accept(json!({"type":"message_end","message":{"role":"assistant","content":"text"}}))
+        .is_err());
 }

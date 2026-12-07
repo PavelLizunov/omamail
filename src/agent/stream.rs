@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 
 const TRANSCRIPT_LIMIT: usize = 256 * 1024;
-const RESULT_LIMIT: usize = 64 * 1024;
+pub(super) const RESULT_LIMIT: usize = 64 * 1024;
 const EVENT_LIMIT: usize = 512 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 
